@@ -53,7 +53,10 @@
     "pg": "8.8.0"
   },
   "resolutions": {
-    "normalize-package-data/semver": "5.7.2"
+    "normalize-package-data/semver": "5.7.2",
+    "tar": "8.1.5",
+    "tar-fs": "3.1.4",
+    "ip-address": "10.7.7"
   },
   "peerDependencies": {
     "ava": ">=4.3.3",
