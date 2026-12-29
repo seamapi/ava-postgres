@@ -1,6 +1,7 @@
 import { registerSharedWorker } from "ava/plugin"
 import hash from "object-hash"
 import path from "node:path"
+import { AsyncLocalStorage } from "node:async_hooks"
 import type {
   ConnectionDetailsFromWorker,
   InitialWorkerData,
@@ -20,6 +21,8 @@ import type { ExecutionContext } from "ava"
 import { BirpcReturn, createBirpc } from "birpc"
 import { ExecResult } from "testcontainers"
 import isPlainObject from "lodash/isPlainObject"
+
+const activeBakeHook = new AsyncLocalStorage<{ active: boolean }>()
 
 // https://stackoverflow.com/a/30580513
 const isSerializable = (obj: Record<any, any>): boolean => {
@@ -142,7 +145,8 @@ export const getTestPostgresDatabaseFactory = <
     createBirpc<SharedWorkerFunctions, TestWorkerFunctions>(
       {
         runBeforeTemplateIsBakedHook: async (connection, params) => {
-          if (options?.beforeTemplateIsBaked) {
+          const beforeTemplateIsBaked = options?.beforeTemplateIsBaked
+          if (beforeTemplateIsBaked) {
             const connectionDetails =
               mapWorkerConnectionDetailsToConnectionDetails(connection)
 
@@ -160,29 +164,37 @@ export const getTestPostgresDatabaseFactory = <
               throw error
             })
 
-            const hookResult = await options.beforeTemplateIsBaked({
-              params: params as any,
-              connection: connectionDetails,
-              containerExec: async (command): Promise<ExecResult> =>
-                rpc.execCommandInContainer(command),
-              // This is what allows a consumer to get a "nested" database from within their beforeTemplateIsBaked hook
-              manuallyBuildAdditionalTemplate: async () => {
-                const connection =
-                  mapWorkerConnectionDetailsToConnectionDetails(
-                    await rpc.createEmptyDatabase()
-                  )
+            const runHook = () =>
+              beforeTemplateIsBaked({
+                params: params as any,
+                connection: connectionDetails,
+                containerExec: async (command): Promise<ExecResult> =>
+                  rpc.execCommandInContainer(command),
+                // This is what allows a consumer to get a "nested" database from within their beforeTemplateIsBaked hook
+                manuallyBuildAdditionalTemplate: async () => {
+                  const connection =
+                    mapWorkerConnectionDetailsToConnectionDetails(
+                      await rpc.createEmptyDatabase()
+                    )
 
-                return {
-                  connection,
-                  finish: async () => {
-                    await teardownConnection(connection)
-                    return rpc.convertDatabaseToTemplate(connection.database)
-                  },
-                }
-              },
-            })
+                  return {
+                    connection,
+                    finish: async () => {
+                      await teardownConnection(connection)
+                      return rpc.convertDatabaseToTemplate(connection.database)
+                    },
+                  }
+                },
+              })
 
-            await teardownConnection(connectionDetails)
+            const hookState = { active: true }
+            let hookResult
+            try {
+              hookResult = await activeBakeHook.run(hookState, runHook)
+            } finally {
+              hookState.active = false
+              await teardownConnection(connectionDetails)
+            }
 
             if (hookResult && !isSerializable(hookResult)) {
               throw new TypeError(
@@ -221,6 +233,12 @@ export const getTestPostgresDatabaseFactory = <
     params: any,
     getTestDatabaseOptions?: GetTestPostgresDatabaseOptions
   ): Promise<GetTestPostgresDatabaseResult> => {
+    if (activeBakeHook.getStore()?.active) {
+      throw new Error(
+        "getTestDatabase() cannot run inside beforeTemplateIsBaked(). Use the hook's connection or manuallyBuildAdditionalTemplate()."
+      )
+    }
+
     const testDatabaseConnection = await rpc.getTestDatabase({
       databaseDedupeKey: getTestDatabaseOptions?.databaseDedupeKey,
       params,
