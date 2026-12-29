@@ -150,6 +150,8 @@ Note that if unique parameters are passed to the `beforeTemplateIsBaked` (`null`
 
 ### Manual template creation
 
+Calling `getTestDatabase()` inside `beforeTemplateIsBaked()` rejects because the test database template may still be waiting for the hook to finish. Use the `connection` passed to the hook to configure that template.
+
 In some cases, if you do extensive setup in your `beforeTemplateIsBaked` hook, you might want to obtain a separate, additional database within it if your application uses several databases for different purposes. This is possible by using the `manuallyBuildAdditionalTemplate()` function passed to your hook callback:
 
 ```ts

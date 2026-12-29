@@ -1,4 +1,5 @@
 import test from "ava"
+import { setTimeout } from "node:timers/promises"
 import { getTestPostgresDatabaseFactory } from "~/index"
 import { countDatabaseTemplates } from "./utils/count-database-templates"
 
@@ -100,6 +101,54 @@ test("beforeTemplateIsBaked (if hook throws, worker doesn't crash)", async (t) =
       message: /foo/,
     }
   )
+})
+
+test("rejects database requests made from the bake hook without blocking other test requests", async (t) => {
+  let enterHook!: () => void
+  let continueHook!: () => void
+  const hookEntered = new Promise<void>((resolve) => {
+    enterHook = resolve
+  })
+  const hookCanContinue = new Promise<void>((resolve) => {
+    continueHook = resolve
+  })
+
+  const getTestServer = getTestPostgresDatabaseFactory({
+    postgresVersion: process.env.POSTGRES_VERSION,
+    workerDedupeKey: "beforeTemplateIsBakedNestedRequest",
+    beforeTemplateIsBaked: async () => {
+      enterHook()
+      await hookCanContinue
+      const controller = new AbortController()
+      try {
+        await t.throwsAsync(
+          Promise.race([
+            getTestServer(t),
+            setTimeout(2000, undefined, { signal: controller.signal }).then(
+              () => {
+                throw new Error("Nested database request did not fail promptly")
+              }
+            ),
+          ]),
+          { message: /getTestDatabase.*beforeTemplateIsBaked/ }
+        )
+      } finally {
+        controller.abort()
+      }
+    },
+  })
+
+  const first = getTestServer(t)
+  try {
+    await Promise.race([hookEntered, first])
+    const second = getTestServer(t)
+    continueHook()
+
+    const databases = await Promise.all([first, second])
+    t.not(databases[0].database, databases[1].database)
+  } finally {
+    continueHook()
+  }
 })
 
 test("beforeTemplateIsBaked (propagates error that isn't serializable)", async (t) => {
